@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EV vs Petrol — 5-Year Cost Calculator</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+          },
+        },
+      },
+    }
+  </script>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module">
+    import { createElement, useState, useCallback } from 'https://esm.sh/react@18';
+    import { createRoot } from 'https://esm.sh/react-dom@18/client';
+
+    // ── SA EV/HYBRID MARKET AVERAGES BY SEGMENT (2026) ──
+    const EV_MARKET_AVG = {
+      shatch: { label: "Small EV Hatch",        price: 380000,  wltpKwh: 14.0, maintYear: 5500,  type: "ev" },
+      mhatch: { label: "Medium EV Hatch/Sedan", price: 560000,  wltpKwh: 15.5, maintYear: 6200,  type: "ev" },
+      csuv:   { label: "Compact EV SUV",        price: 750000,  wltpKwh: 16.0, maintYear: 6500,  type: "ev" },
+      msuv:   { label: "Medium EV/Hybrid SUV",  price: 850000,  wltpKwh: 19.0, maintYear: 7500,  type: "phev", evRangeKm: 70,  petrolL100: 7.5  },
+      lsuv:   { label: "Large EV SUV",          price: 1050000, wltpKwh: 20.0, maintYear: 8000,  type: "ev" },
+      bakkie: { label: "Hybrid/PHEV Bakkie",    price: 980000,  wltpKwh: 25.0, maintYear: 11000, type: "phev", evRangeKm: 75,  petrolL100: 11.5 },
+      luxury: { label: "Premium EV Sedan/SUV",  price: 1100000, wltpKwh: 16.5, maintYear: 7500,  type: "ev" },
+    };
+    const petrolMaintBase = { shatch: 13000, mhatch: 17000, csuv: 19000, msuv: 20000, lsuv: 23000, bakkie: 25000, luxury: 28000 };
+    const dieselMaintExtra = 2000;
+    const tierMult     = { budget: 0.72, mainstream: 1.00, premium: 1.65 };
+    const planCoverage = { full: 0.15, partial: 0.55, none: 1.00 };
+    const styleMultiplier = {
+      relaxed:    { fuel: 0.88, elec: 0.90 },
+      moderate:   { fuel: 1.00, elec: 1.00 },
+      aggressive: { fuel: 1.20, elec: 1.18 },
+    };
+    const FUEL_INFL = 0.06, ELEC_INFL = 0.12, TARIFF_HOME = 3.20, TARIFF_PUB = 7.00, RW_FACTOR = 1.25, PETROL_PRICE = 25.00;
+
+    function ageMult(age) {
+      if (age <= 2) return 0.35; if (age <= 4) return 0.70; if (age <= 6) return 1.00;
+      if (age <= 9) return 1.35; if (age <= 12) return 1.70; return 2.10;
+    }
+    function odoMult(km) {
+      if (km < 40000) return 0.85; if (km < 80000) return 1.00; if (km < 120000) return 1.20;
+      if (km < 180000) return 1.40; return 1.65;
+    }
+    const fmt  = n => Math.round(n).toLocaleString("en-ZA");
+    const fmtR = n => "R\u00a0" + fmt(n);
+    const ageLabel = v => v === 0 ? "Brand new" : v + (v === 1 ? " year old" : " years old");
+
+    function calculate(s) {
+      const sm = styleMultiplier[s.drivingStyle];
+      const isDiesel = s.fuelType === "diesel";
+      const petrolBase = s.vehiclePrice;
+      const baseMaint = petrolMaintBase[s.vehicleCat] + (isDiesel ? dieselMaintExtra : 0);
+      const rawMaintYear = baseMaint * ageMult(s.vehicleAge) * odoMult(s.odometer) * tierMult[s.brandTier] * planCoverage[s.servicePlan];
+      const maintEsc = s.vehicleAge >= 6 ? 0.08 : s.vehicleAge >= 3 ? 0.05 : 0.02;
+      let petrolMaint5 = 0, maint = rawMaintYear;
+      for (let y = 0; y < 5; y++) { petrolMaint5 += maint; maint *= (1 + maintEsc); }
+      const adjFuel = s.monthlyFuel * sm.fuel;
+      let petrolFuel5 = 0, mf = adjFuel;
+      for (let y = 0; y < 5; y++) { petrolFuel5 += mf * 12; mf *= (1 + FUEL_INFL); }
+      const petrolTotal5 = petrolBase + petrolFuel5 + petrolMaint5;
+      const ev = EV_MARKET_AVG[s.vehicleCat];
+      const blendedTariff = 0.70 * TARIFF_HOME + 0.30 * TARIFF_PUB;
+      let bydFuel5 = 0, monthlyElecCost = 0, monthlyPetrolCost = 0;
+      if (ev.type === "ev") {
+        monthlyElecCost = s.monthlyKm * (ev.wltpKwh * RW_FACTOR * sm.elec / 100) * blendedTariff;
+        let ec = monthlyElecCost;
+        for (let y = 0; y < 5; y++) { bydFuel5 += ec * 12; ec *= (1 + ELEC_INFL); }
+      } else {
+        const dailyKm = s.monthlyKm / 22;
+        const elecFrac = Math.min(dailyKm, ev.evRangeKm) / dailyKm;
+        monthlyElecCost = s.monthlyKm * elecFrac * (ev.wltpKwh * RW_FACTOR * sm.elec / 100) * blendedTariff;
+        monthlyPetrolCost = s.monthlyKm * (1 - elecFrac) * (ev.petrolL100 * sm.fuel / 100) * PETROL_PRICE;
+        let ec = monthlyElecCost, pc = monthlyPetrolCost;
+        for (let y = 0; y < 5; y++) { bydFuel5 += (ec + pc) * 12; ec *= (1 + ELEC_INFL); pc *= (1 + FUEL_INFL); }
+      }
+      const evMaint5 = ev.maintYear * 5, evTotal5 = ev.price + bydFuel5 + evMaint5;
+      const netSaving = petrolTotal5 - evTotal5, pricePremium = ev.price - petrolBase;
+      const petMonthlyRun = adjFuel + rawMaintYear / 12;
+      const evMonthlyRun = (monthlyElecCost + monthlyPetrolCost) + ev.maintYear / 12;
+      const breakevenMonths = pricePremium > 0 ? Math.ceil(pricePremium / Math.max(petMonthlyRun - evMonthlyRun, 1)) : 0;
+      const annualMaintAvg = petrolMaint5 / 5;
+      const maintRisk = annualMaintAvg > 30000 ? "high" : annualMaintAvg > 18000 ? "medium" : "low";
+      return { netSaving, petrolBase, petrolFuel5, petrolMaint5, petrolTotal5, evFuel5: bydFuel5, evMaint5, evTotal5, pricePremium, breakevenMonths, drivingStyle: s.drivingStyle, fuelType: s.fuelType, annualMaintAvg, maintRisk, vehicleAge: s.vehicleAge, odometer: s.odometer, brandTier: s.brandTier, servicePlan: s.servicePlan, ev };
+    }
+
+    const h = createElement;
+
+    function SliderField({ label, value, min, max, step, display, onInput, minLabel, maxLabel }) {
+      const pct = ((value - min) / (max - min)) * 100;
+      return h("div", { style: { marginBottom: 16 } },
+        h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 7 } },
+          h("span", { style: { fontSize: 10.5, fontWeight: 600, color: "#141414" } }, label),
+          h("span", { style: { fontFamily: "'Space Grotesk'", fontSize: 11, fontWeight: 700, color: "#141414" } }, display)
+        ),
+        h("input", {
+          type: "range", min, max, step, value,
+          onChange: e => onInput(Number(e.target.value)),
+          style: {
+            width: "100%", height: 2, borderRadius: 1, outline: "none", cursor: "pointer", appearance: "none", WebkitAppearance: "none",
+            background: `linear-gradient(to right, #141414 0%, #141414 ${pct}%, #E2E2E2 ${pct}%, #E2E2E2 100%)`,
+          }
+        }),
+        h("div", { style: { display: "flex", justifyContent: "space-between", fontSize: 8.5, color: "#B8B8B8", marginTop: 3 } },
+          h("span", null, minLabel || min),
+          h("span", null, maxLabel || max)
+        )
+      );
+    }
+
+    function PillGroup({ options, value, onSelect }) {
+      return h("div", { style: { display: "flex", gap: 6 } },
+        options.map(opt => h("button", {
+          key: opt.value,
+          onClick: () => onSelect(opt.value),
+          style: {
+            flex: 1, padding: "7px 6px", border: `1px solid ${value === opt.value ? "#141414" : "#E2E2E2"}`,
+            borderRadius: 3, background: value === opt.value ? "#141414" : "white",
+            fontFamily: "'Space Grotesk'", fontSize: 10, fontWeight: 600,
+            color: value === opt.value ? "white" : "#6B6B6B", cursor: "pointer", textAlign: "center",
+          }
+        }, opt.label))
+      );
+    }
+
+    function MaintBadge({ risk }) {
+      const styles = { high: { bg: "#FEE2E2", color: "#991B1B" }, medium: { bg: "#FEF3C7", color: "#92400E" }, low: { bg: "#D1FAE5", color: "#065F46" } };
+      return h("span", { style: { display: "inline-block", fontSize: 8, fontWeight: 700, padding: "2px 6px", borderRadius: 3, marginLeft: 4, background: styles[risk].bg, color: styles[risk].color } }, `${risk} risk`);
+    }
+
+    function App() {
+      const [step, setStep] = useState(1);
+      const [toast, setToast] = useState(false);
+      const [result, setResult] = useState(null);
+      const [state, setState] = useState({ fuelType: "petrol", vehicleCat: "mhatch", vehiclePrice: 380000, monthlyFuel: 2500, monthlyKm: 1500, drivingStyle: "moderate", vehicleAge: 3, odometer: 45000, brandTier: "budget", servicePlan: "none" });
+      const set = useCallback((key, val) => setState(s => ({ ...s, [key]: val })), []);
+
+      const handleCalculate = () => { setResult(calculate(state)); setStep(3); };
+      const handleShare = () => {
+        if (!result) return;
+        const text = result.netSaving > 0
+          ? `Switching to an equivalent EV could save me ${fmtR(result.netSaving)} over 5 years. Calculate yours: IOL.co.za`
+          : `An equivalent EV costs ${fmtR(Math.abs(result.netSaving))} more over 5 years at my usage — but running costs are far lower. IOL.co.za`;
+        if (navigator.clipboard) { navigator.clipboard.writeText(text).then(() => { setToast(true); setTimeout(() => setToast(false), 2400); }); }
+      };
+
+      const btnStyle = { width: "100%", padding: "11px", background: "#141414", color: "white", border: "none", borderRadius: 5, fontFamily: "'Space Grotesk'", fontSize: 11, fontWeight: 700, cursor: "pointer", letterSpacing: 0.4, marginTop: 2 };
+      const backBtnStyle = { background: "none", border: "1px solid #E2E2E2", color: "#6B6B6B", padding: "6px 10px", borderRadius: 5, fontFamily: "Inter", fontSize: 10, cursor: "pointer", marginBottom: 12, display: "inline-flex", alignItems: "center", gap: 3 };
+      const sectionLabelStyle = { fontFamily: "'Space Grotesk'", fontSize: 7.5, fontWeight: 700, letterSpacing: 2.5, textTransform: "uppercase", color: "#6B6B6B", marginBottom: 12, paddingBottom: 8, borderBottom: "1px solid #E2E2E2" };
+      const fieldLabelStyle = { fontSize: 10.5, fontWeight: 600, color: "#141414", marginBottom: 7 };
+      const noteBox = { background: "#F6F6F6", border: "1px solid #E2E2E2", borderRadius: 5, padding: "8px 10px", fontSize: 9.5, color: "#3A3A3A", marginBottom: 10, lineHeight: 1.55 };
+
+      return h("div", { style: { display: "flex", alignItems: "center", justifyContent: "center", minHeight: "100vh", background: "#E0E0E0" } },
+        h("div", { style: { width: 300, height: 600, background: "white", borderRadius: 10, overflow: "hidden", display: "flex", flexDirection: "column", boxShadow: "0 6px 28px rgba(0,0,0,0.18)", position: "relative" } },
+          // HEADER
+          h("div", { style: { background: "#141414", padding: "12px 14px 11px", flexShrink: 0 } },
+            h("div", { style: { fontFamily: "'Space Grotesk'", fontSize: 15, fontWeight: 700, color: "white", lineHeight: 1.2, marginBottom: 3 } }, "Could an EV save", h("br"), h("span", { style: { color: "rgba(255,255,255,0.42)" } }, "you money?")),
+            h("div", { style: { fontSize: 9.5, color: "rgba(255,255,255,0.32)", fontWeight: 300 } }, "5-year total cost comparison — South Africa 2026")
+          ),
+          // PROGRESS
+          h("div", { style: { background: "#0D0D0D", display: "flex", borderBottom: "1px solid #2A2A2A", flexShrink: 0 } },
+            [["1 · Your car", 1], ["2 · Your profile", 2], ["3 · Results", 3]].map(([label, i]) =>
+              h("div", { key: i, style: { flex: 1, padding: "7px 4px", fontFamily: "'Space Grotesk'", fontSize: 7.5, fontWeight: 700, letterSpacing: 0.8, textTransform: "uppercase", textAlign: "center", borderBottom: `2px solid ${step === i ? "white" : step > i ? "rgba(255,255,255,0.2)" : "transparent"}`, color: step === i ? "white" : step > i ? "rgba(255,255,255,0.42)" : "rgba(255,255,255,0.2)" } }, label)
+            )
+          ),
+          // SCROLL BODY
+          h("div", { style: { flex: 1, overflowY: "auto", overflowX: "hidden" } },
+
+            // STEP 1
+            step === 1 && h("div", { style: { padding: "14px 14px 12px" } },
+              h("div", { style: sectionLabelStyle }, "Your current vehicle"),
+              h("div", { style: { marginBottom: 13 } },
+                h("div", { style: fieldLabelStyle }, "Fuel type"),
+                h(PillGroup, { options: [{ value: "petrol", label: "Petrol" }, { value: "diesel", label: "Diesel" }], value: state.fuelType, onSelect: v => set("fuelType", v) })
+              ),
+              h("div", { style: { marginBottom: 13 } },
+                h("div", { style: fieldLabelStyle }, "Vehicle category"),
+                h("select", {
+                  value: state.vehicleCat, onChange: e => set("vehicleCat", e.target.value),
+                  style: { width: "100%", padding: "7px 26px 7px 9px", border: "1px solid #E2E2E2", borderRadius: 5, fontFamily: "Inter", fontSize: 10.5, color: "#141414", background: "white", outline: "none", cursor: "pointer", appearance: "none" }
+                },
+                  [["shatch","Small Hatchback (Polo, Swift, Vitz)"],["mhatch","Medium Hatch / Sedan (Golf, Corolla)"],["csuv","Compact SUV (C-HR, Tucson, CX-5)"],["msuv","Medium SUV (RAV4, Everest, Sportage)"],["lsuv","Large SUV (Fortuner, Prado, Wildtrak)"],["bakkie","Bakkie / LDV (Hilux, Ranger, D-Max)"],["luxury","Premium / Luxury (BMW 3, Merc C, Audi A4)"]].map(([v, l]) => h("option", { key: v, value: v }, l))
+                )
+              ),
+              h(SliderField, { label: "Your vehicle's purchase price", value: state.vehiclePrice, min: 100000, max: 2000000, step: 5000, display: `R\u00a0${fmt(state.vehiclePrice)}`, onInput: v => set("vehiclePrice", v), minLabel: "R 100k", maxLabel: "R 2M" }),
+              h(SliderField, { label: "Monthly fuel spend", value: state.monthlyFuel, min: 500, max: 10000, step: 50, display: `R\u00a0${fmt(state.monthlyFuel)}`, onInput: v => set("monthlyFuel", v), minLabel: "R 500", maxLabel: "R 10,000" }),
+              h(SliderField, { label: "Monthly km driven", value: state.monthlyKm, min: 300, max: 6000, step: 50, display: `${fmt(state.monthlyKm)} km`, onInput: v => set("monthlyKm", v), minLabel: "300 km", maxLabel: "6,000 km" }),
+              h("div", { style: { marginBottom: 13 } },
+                h("div", { style: fieldLabelStyle }, "Driving style"),
+                h("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 5 } },
+                  [["relaxed","Relaxed","Smooth, coasting","-12% fuel"],["moderate","Moderate","Steady, on-limit","Baseline"],["aggressive","Heavy","Fast accel, speeding","+20% fuel"]].map(([v, label, desc, impact]) =>
+                    h("div", {
+                      key: v, onClick: () => set("drivingStyle", v),
+                      style: { padding: "9px 5px 8px", border: `1px solid ${state.drivingStyle === v ? "#141414" : "#E2E2E2"}`, borderRadius: 5, textAlign: "center", cursor: "pointer", background: state.drivingStyle === v ? "#141414" : "white" }
+                    },
+                      h("span", { style: { fontFamily: "'Space Grotesk'", fontSize: 9, fontWeight: 700, color: state.drivingStyle === v ? "white" : "#141414", textTransform: "uppercase", letterSpacing: 0.4, display: "block", marginBottom: 2 } }, label),
+                      h("div", { style: { fontSize: 8.5, color: state.drivingStyle === v ? "rgba(255,255,255,0.4)" : "#B8B8B8", lineHeight: 1.3 } }, desc),
+                      h("span", { style: { display: "inline-block", marginTop: 4, fontSize: 8, fontWeight: 700, padding: "1px 5px", borderRadius: 3, background: state.drivingStyle === v ? "rgba(255,255,255,0.12)" : "#F6F6F6", color: state.drivingStyle === v ? "rgba(255,255,255,0.65)" : "#6B6B6B" } }, impact)
+                    )
+                  )
+                )
+              ),
+              h("button", { onClick: () => setStep(2), style: btnStyle }, "Next: Vehicle details →")
+            ),
+
+            // STEP 2
+            step === 2 && h("div", { style: { padding: "14px 14px 12px" } },
+              h("button", { onClick: () => setStep(1), style: backBtnStyle }, "← Back"),
+              h("div", { style: sectionLabelStyle }, "Maintenance profile"),
+              h("div", { style: noteBox }, "These details allow us to model your actual maintenance wear curve rather than a flat category average."),
+              h(SliderField, { label: "Vehicle age", value: state.vehicleAge, min: 0, max: 15, step: 1, display: ageLabel(state.vehicleAge), onInput: v => set("vehicleAge", v), minLabel: "Brand new", maxLabel: "15 yrs" }),
+              h(SliderField, { label: "Current mileage", value: state.odometer, min: 0, max: 300000, step: 5000, display: `${fmt(state.odometer)} km`, onInput: v => set("odometer", v), minLabel: "0 km", maxLabel: "300,000 km" }),
+              h("div", { style: { marginBottom: 13 } },
+                h("div", { style: fieldLabelStyle }, "Brand tier"),
+                h(PillGroup, { options: [{ value: "budget", label: "Budget" }, { value: "mainstream", label: "Mainstream" }, { value: "premium", label: "Premium" }], value: state.brandTier, onSelect: v => set("brandTier", v) }),
+                h("div", { style: { fontSize: 8.5, color: "#B8B8B8", marginTop: 5, lineHeight: 1.5 } }, "Budget: entry-level brands · Mainstream: Toyota, VW, Ford · Premium: BMW, Merc, Audi")
+              ),
+              h("div", { style: { marginBottom: 13 } },
+                h("div", { style: fieldLabelStyle }, "Active service / maintenance plan?"),
+                h(PillGroup, { options: [{ value: "full", label: "Full" }, { value: "partial", label: "Partial" }, { value: "none", label: "None" }], value: state.servicePlan, onSelect: v => set("servicePlan", v) }),
+                h("div", { style: { fontSize: 8.5, color: "#B8B8B8", marginTop: 5, lineHeight: 1.5 } }, "Full = all services covered · Partial = limited · None = pay as you go")
+              ),
+              h("button", { onClick: handleCalculate, style: btnStyle }, "Calculate my 5-year saving →")
+            ),
+
+            // STEP 3
+            step === 3 && result && h("div", { style: { padding: "14px 14px 12px" } },
+              h("button", { onClick: () => setStep(2), style: backBtnStyle }, "← Back"),
+              h("div", { style: sectionLabelStyle }, "Your 5-year comparison"),
+              h("div", { style: { background: "#EBF4FB", borderLeft: "3px solid #1D6FA4", borderRadius: "0 5px 5px 0", padding: "8px 10px", fontSize: 9, color: "#1A4A6B", marginBottom: 10, lineHeight: 1.6 } },
+                h("strong", { style: { color: "#1D6FA4" } }, "How this is calculated:"), " Your vehicle is compared to the SA market average for an equivalent EV or hybrid in the same segment, based on verified 2026 pricing and real-world consumption data. No specific brand is used."
+              ),
+              // Hero
+              h("div", { style: { textAlign: "center", padding: "14px 12px 12px", borderRadius: 5, marginBottom: 11, border: `1px solid ${result.netSaving > 0 ? "#B8DEC7" : "#F5D99A"}`, background: result.netSaving > 0 ? "#EAF4EE" : "#FFF8EC" } },
+                h("div", { style: { fontFamily: "'Space Grotesk'", fontSize: 7.5, fontWeight: 700, letterSpacing: 2, textTransform: "uppercase", marginBottom: 5, color: result.netSaving > 0 ? "#1A6B3A" : "#7A4A00" } }, `${result.ev.label} vs your ${result.fuelType}`),
+                h("div", { style: { fontFamily: "'Space Grotesk'", fontSize: 34, fontWeight: 700, lineHeight: 1, marginBottom: 5, color: result.netSaving > 0 ? "#1A6B3A" : "#7A4A00" } }, fmtR(Math.abs(result.netSaving))),
+                h("div", { style: { fontSize: 9.5, color: "#3A3A3A", lineHeight: 1.5 } }, result.netSaving > 0 ? "Switching to an equivalent EV/hybrid saves you money over 5 years, even after the higher purchase price." : "At your usage level an equivalent EV costs more over 5 years, but monthly running costs are significantly lower from day one."),
+                h("div", { style: { fontSize: 9, color: "#6B6B6B", marginTop: 8, paddingTop: 8, borderTop: "1px solid rgba(0,0,0,0.07)" } },
+                  result.breakevenMonths > 0 && result.breakevenMonths <= 120 ? `Break-even point: ~${result.breakevenMonths} months (${(result.breakevenMonths / 12).toFixed(1)} yrs).` : result.breakevenMonths === 0 ? "Running costs are lower from month one." : "At this usage level the price premium takes over 10 years to recover."
+                )
+              ),
+              // Maint note
+              h("div", { style: noteBox },
+                h("strong", { style: { color: "#141414" } }, "Your maintenance profile:"), ` ${result.vehicleAge}-yr-old `,
+                { budget: "budget", mainstream: "mainstream", premium: "premium German" }[result.brandTier],
+                ` vehicle at ${fmt(result.odometer)} km with `,
+                { full: "full service plan", partial: "partial plan", none: "no service plan" }[result.servicePlan],
+                ` (${result.vehicleAge <= 2 ? "warranty phase" : result.vehicleAge <= 5 ? "post-warranty phase" : result.vehicleAge <= 9 ? "elevated wear phase" : "high-wear phase"}). Avg: `,
+                h("strong", { style: { color: "#141414" } }, `${fmtR(Math.round(result.annualMaintAvg))}/yr`),
+                h(MaintBadge, { risk: result.maintRisk })
+              ),
+              // Behaviour note
+              h("div", { style: noteBox },
+                h("strong", { style: { color: "#141414" } }, "Driving style note:"), " ",
+                { relaxed: "Relaxed driving style reduces fuel use ~12% and improves EV efficiency — you will get the most from both vehicles.", moderate: "Moderate driving style applied as the baseline — representative of most SA drivers.", aggressive: "Heavy-footed driving adds ~20% fuel cost and reduces EV range. Eco mode on most EVs can help offset this." }[result.drivingStyle]
+              ),
+              // Compare grid
+              h("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7, marginBottom: 10 } },
+                // Petrol col
+                h("div", { style: { border: "1px solid #E2E2E2", borderRadius: 5, overflow: "hidden" } },
+                  h("div", { style: { padding: "6px 10px", background: "#F2F2F2", fontFamily: "'Space Grotesk'", fontSize: 8, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.5, color: "#6B6B6B" } }, `Your ${result.fuelType}`),
+                  [["Purchase price", fmtR(result.petrolBase)], ["5-yr fuel", fmtR(result.petrolFuel5)], ["5-yr maintenance", fmtR(result.petrolMaint5)], ["5-yr total", fmtR(result.petrolTotal5), true]].map(([label, val, total]) =>
+                    h("div", { key: label, style: { padding: "6px 10px", borderTop: `${total ? "1.5px solid #D8D8D8" : "1px solid #E2E2E2"}`, display: "flex", flexDirection: "column", gap: 1 } },
+                      h("span", { style: { fontSize: 7.5, textTransform: "uppercase", letterSpacing: 0.5, color: "#B8B8B8" } }, label),
+                      h("span", { style: { fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, color: "#141414" } }, val)
+                    )
+                  )
+                ),
+                // EV col
+                h("div", { style: { border: "1px solid #B8DEC7", borderRadius: 5, overflow: "hidden" } },
+                  h("div", { style: { padding: "6px 10px", background: "#D4EDDF", fontFamily: "'Space Grotesk'", fontSize: 8, fontWeight: 700, textTransform: "uppercase", letterSpacing: 0.5, color: "#1A6B3A" } }, `SA Avg: ${result.ev.label}`),
+                  [
+                    ["Avg segment price", fmtR(result.ev.price), false, result.pricePremium > 0 ? `+${fmtR(result.pricePremium)} vs ${result.fuelType}` : `${fmtR(Math.abs(result.pricePremium))} cheaper`],
+                    [result.ev.type === "phev" ? "5-yr energy (EV+fuel)" : "5-yr electricity", fmtR(result.evFuel5)],
+                    ["5-yr maintenance", fmtR(result.evMaint5)],
+                    ["5-yr total", fmtR(result.evTotal5), true],
+                  ].map(([label, val, total, sub]) =>
+                    h("div", { key: label, style: { padding: "6px 10px", borderTop: `${total ? "1.5px solid #B8DEC7" : "1px solid #CEEADA"}`, display: "flex", flexDirection: "column", gap: 1 } },
+                      h("span", { style: { fontSize: 7.5, textTransform: "uppercase", letterSpacing: 0.5, color: "#B8B8B8" } }, label),
+                      h("span", { style: { fontFamily: "'Space Grotesk'", fontSize: 12, fontWeight: 700, color: "#1A6B3A" } },
+                        val,
+                        sub && h("small", { style: { fontSize: 8, fontWeight: 400, color: "#B8B8B8", display: "block", fontFamily: "Inter" } }, sub)
+                      )
+                    )
+                  )
+                )
+              ),
+              // CTA box
+              h("div", { style: { background: "#141414", borderRadius: 5, padding: 14, textAlign: "center", marginBottom: 10 } },
+                h("div", { style: { fontSize: 8, fontWeight: 600, letterSpacing: 1.5, textTransform: "uppercase", color: "rgba(255,255,255,0.35)", marginBottom: 4 } }, "Next step"),
+                h("div", { style: { fontFamily: "'Space Grotesk'", fontSize: 13, fontWeight: 700, color: "white", marginBottom: 3 } }, "Explore EV models in SA"),
+                h("div", { style: { fontSize: 9.5, color: "rgba(255,255,255,0.35)", marginBottom: 12, lineHeight: 1.5 } }, "Compare models, get dealer quotes and book a test drive — at no obligation."),
+                h("div", { style: { display: "flex", gap: 6 } },
+                  h("a", { href: "https://www.cars.co.za/electric-cars/", target: "_blank", rel: "noopener", style: { flex: 1, padding: "9px 8px", borderRadius: 5, fontFamily: "'Space Grotesk'", fontSize: 10, fontWeight: 700, cursor: "pointer", textAlign: "center", background: "white", color: "#141414", textDecoration: "none" } }, "Browse EVs"),
+                  h("a", { href: "https://www.autotrader.co.za/cars-for-sale/electric", target: "_blank", rel: "noopener", style: { flex: 1, padding: "9px 8px", borderRadius: 5, fontFamily: "'Space Grotesk'", fontSize: 10, fontWeight: 700, cursor: "pointer", textAlign: "center", background: "transparent", color: "white", border: "1px solid rgba(255,255,255,0.22)", textDecoration: "none" } }, "Get a quote")
+                ),
+                h("button", { onClick: handleShare, style: { width: "100%", marginTop: 6, padding: 7, background: "transparent", border: "1px solid rgba(255,255,255,0.1)", color: "rgba(255,255,255,0.35)", borderRadius: 5, fontFamily: "Inter", fontSize: 9.5, cursor: "pointer" } }, "↗ Share my result")
+              ),
+              // Disclaimer
+              h("div", { style: { fontSize: 8.5, color: "#6B6B6B", lineHeight: 1.6, paddingTop: 10, paddingBottom: 8, borderTop: "2px solid #E2E2E2", marginTop: 10 } },
+                h("strong", { style: { color: "#141414" } }, "Estimates only."), " Figures are illustrative and do not constitute financial advice. Costs vary by vehicle, location and circumstance. Always verify current pricing with a dealer before making any purchase decision."
+              )
+            )
+          ),
+
+          // TOAST
+          h("div", { style: { position: "absolute", bottom: 16, left: "50%", transform: `translateX(-50%) translateY(${toast ? "0" : "60px"})`, background: "#141414", color: "white", padding: "7px 18px", borderRadius: 20, fontSize: 11, transition: "transform 0.3s ease", zIndex: 999, whiteSpace: "nowrap" } }, "Copied")
+        )
+      );
+    }
+
+    createRoot(document.getElementById("root")).render(createElement(App));
+  </script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Inter', sans-serif; }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 14px; height: 14px; border-radius: 50%;
+      background: #141414; border: 2.5px solid white;
+      box-shadow: 0 0 0 1px #141414; cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.15); }
+    ::-webkit-scrollbar { display: none; }
+  </style>
+</body>
+</html>
